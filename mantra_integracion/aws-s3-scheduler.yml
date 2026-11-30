@@ -1,0 +1,287 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Publicacion privada de cotizaciones y envio programado de plantillas Mantra.
+
+Parameters:
+  PublisherRoleArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|arn:[a-z0-9-]+:iam::[0-9]{12}:role/.+)'
+    Description: ARN del rol IAM reservado para el servidor que publica las cotizaciones.
+  PublisherIPv4Cidr:
+    Type: String
+    Default: ''
+    AllowedPattern: '(^$|(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/32)'
+    Description: IPv4 publica fija de salida del servidor publicador, en formato /32.
+  MantraGroupId:
+    Type: String
+    Default: ''
+  MantraApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+  MantraTemplateId:
+    Type: String
+    Default: ''
+  SendMode:
+    Type: String
+    Default: DRY_RUN
+    AllowedValues: [DRY_RUN, TEST, LIVE]
+  SchedulerState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [DISABLED, ENABLED]
+  ScheduleExpression:
+    Type: String
+    Default: rate(15 minutes)
+  RuntimeRoleBoundaryArn:
+    Type: String
+    Default: ''
+  RestrictedBucketName:
+    Type: String
+    Default: ''
+
+Conditions:
+  RestrictedDeployment: !Not [!Equals [!Ref RuntimeRoleBoundaryArn, '']]
+  NamedBucket: !Not [!Equals [!Ref RestrictedBucketName, '']]
+  PublisherConfigured: !And
+    - !Not [!Equals [!Ref PublisherRoleArn, '']]
+    - !Not [!Equals [!Ref PublisherIPv4Cidr, '']]
+
+Rules:
+  SendingRequiresMantraConfig:
+    RuleCondition: !Not [!Equals [!Ref SendMode, DRY_RUN]]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref MantraGroupId, '']]
+          - !Not [!Equals [!Ref MantraApiKey, '']]
+          - !Not [!Equals [!Ref MantraTemplateId, '']]
+        AssertDescription: Completa los tres valores de Mantra antes de habilitar el envio.
+  LiveRequiresPublisher:
+    RuleCondition: !Equals [!Ref SendMode, LIVE]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref PublisherRoleArn, '']]
+          - !Not [!Equals [!Ref PublisherIPv4Cidr, '']]
+        AssertDescription: El modo LIVE requiere un publicador configurado.
+  ScheduledDeliveryRequiresLiveMode:
+    RuleCondition: !Equals [!Ref SchedulerState, ENABLED]
+    Assertions:
+      - Assert: !Equals [!Ref SendMode, LIVE]
+        AssertDescription: El Scheduler requiere SendMode=LIVE.
+
+Resources:
+  ExportBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !If [NamedBucket, !Ref RestrictedBucketName, !Ref 'AWS::NoValue']
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  ExportBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref ExportBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt ExportBucket.Arn
+              - !Sub '${ExportBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - !If
+            - PublisherConfigured
+            - Sid: DenyUploadWithoutPublisherRole
+              Effect: Deny
+              Principal: '*'
+              Action: s3:PutObject
+              Resource: !Sub '${ExportBucket.Arn}/*'
+              Condition:
+                ArnNotEquals:
+                  aws:PrincipalArn: !Ref PublisherRoleArn
+            - Sid: DenyUploadsWhilePublisherUnconfigured
+              Effect: Deny
+              Principal: '*'
+              Action: s3:PutObject
+              Resource: !Sub '${ExportBucket.Arn}/*'
+          - !If
+            - PublisherConfigured
+            - Sid: DenyUploadOutsidePublisherIP
+              Effect: Deny
+              Principal: '*'
+              Action: s3:PutObject
+              Resource: !Sub '${ExportBucket.Arn}/*'
+              Condition:
+                NotIpAddressIfExists:
+                  aws:SourceIp: !Ref PublisherIPv4Cidr
+            - !Ref 'AWS::NoValue'
+          - !If
+            - PublisherConfigured
+            - Sid: AllowPublisherUpload
+              Effect: Allow
+              Principal:
+                AWS: !Ref PublisherRoleArn
+              Action: s3:PutObject
+              Resource: !Sub '${ExportBucket.Arn}/cotizaciones/*'
+            - !Ref 'AWS::NoValue'
+
+  DeliveryState:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !If [RestrictedDeployment, !Sub '${AWS::StackName}-estado', !Ref 'AWS::NoValue']
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-worker'
+      RetentionInDays: 30
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Path: !If [RestrictedDeployment, /jsindustrial-mantra/, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !If [RestrictedDeployment, !Ref RuntimeRoleBoundaryArn, !Ref 'AWS::NoValue']
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: MantraWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt ExportBucket.Arn
+                Condition:
+                  StringEquals:
+                    s3:prefix: cotizaciones/
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${ExportBucket.Arn}/cotizaciones/*'
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt DeliveryState.Arn
+              - Effect: Allow
+                Action: ['dynamodb:PutItem', 'dynamodb:UpdateItem']
+                Resource: !GetAtt DeliveryState.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['send#*', 'file#*']
+              - Effect: Allow
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents']
+                Resource: !GetAtt WorkerLogs.Arn
+
+  Worker:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-worker'
+      CodeUri: aws/worker/
+      Handler: worker.handler
+      Runtime: python3.12
+      Role: !GetAtt WorkerRole.Arn
+      MemorySize: 512
+      Timeout: 480
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 300
+      Environment:
+        Variables:
+          EXPORT_BUCKET: !Ref ExportBucket
+          STATE_TABLE: !Ref DeliveryState
+          MANTRA_GROUP_ID: !Ref MantraGroupId
+          MANTRA_API_KEY: !Ref MantraApiKey
+          MANTRA_TEMPLATE_ID: !Ref MantraTemplateId
+          SEND_MODE: !Ref SendMode
+
+  ScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !If [RestrictedDeployment, !Ref 'AWS::StackName', !Ref 'AWS::NoValue']
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Path: !If [RestrictedDeployment, /jsindustrial-mantra/, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !If [RestrictedDeployment, !Ref RuntimeRoleBoundaryArn, !Ref 'AWS::NoValue']
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt ScheduleGroup.Arn
+      Policies:
+        - PolicyName: InvokeExportWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Worker.Arn
+
+  ExportSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !If [RestrictedDeployment, !Sub '${AWS::StackName}-envios', !Ref 'AWS::NoValue']
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: !Ref ScheduleExpression
+      State: !Ref SchedulerState
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !GetAtt Worker.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 300
+          MaximumRetryAttempts: 1
+        Input: '{"limit":70}'
+
+Outputs:
+  Bucket:
+    Value: !Ref ExportBucket
+  PublisherObjectArn:
+    Value: !Sub '${ExportBucket.Arn}/cotizaciones/*'
+  WorkerName:
+    Value: !Ref Worker
+  StateTable:
+    Value: !Ref DeliveryState
+  ScheduleName:
+    Value: !Ref ExportSchedule

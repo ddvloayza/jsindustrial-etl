@@ -1,0 +1,37 @@
+{
+  "test_contacts": [
+    {
+      "name": "Prueba Mantra 01",
+      "phone": "900000001",
+      "countryCode": "51",
+      "custom_1": "PRUEBA-001",
+      "custom_2": "2026-11-30",
+      "custom_3": "JS Industrial Prueba",
+      "custom_5": "Vendedor de prueba",
+      "custom_7": "Prueba manual de plantilla 01",
+      "custom_13": "-"
+    },
+    {
+      "name": "Prueba Mantra 02",
+      "phone": "900000002",
+      "countryCode": "51",
+      "custom_1": "PRUEBA-002",
+      "custom_2": "2026-11-30",
+      "custom_3": "JS Industrial Prueba",
+      "custom_5": "Vendedor de prueba",
+      "custom_7": "Prueba manual de plantilla 02",
+      "custom_13": "-"
+    },
+    {
+      "name": "Prueba Mantra 03",
+      "phone": "900000003",
+      "countryCode": "51",
+      "custom_1": "PRUEBA-003",
+      "custom_2": "2026-11-30",
+      "custom_3": "JS Industrial Prueba",
+      "custom_5": "Vendedor de prueba",
+      "custom_7": "Prueba manual de plantilla 03",
+      "custom_13": "-"
+    }
+  ]
+}

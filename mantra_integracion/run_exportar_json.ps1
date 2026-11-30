@@ -4,7 +4,8 @@ param(
     [string]$EnvFile = '',
     [string]$OutDir = 'C:\Mantra\outbox',
     [string]$OutputPath = '',
-    [int]$Limit = 0
+    [int]$Limit = 0,
+    [ValidateLength(1, 10)][string]$Codidtcot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,9 @@ $command.Parameters.Add('@FechaProceso', [System.Data.SqlDbType]::Date).Value = 
 $command.Parameters.Add('@FechaDesde', [System.Data.SqlDbType]::Date).Value = [DateTime]::new(2026, 10, 1)
 if ($Limit -gt 0) {
     $command.Parameters.Add('@MaxContactos', [System.Data.SqlDbType]::Int).Value = $Limit
+}
+if ($Codidtcot) {
+    $command.Parameters.Add('@Codidtcot', [System.Data.SqlDbType]::Char, 10).Value = $Codidtcot
 }
 
 try {

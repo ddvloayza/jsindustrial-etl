@@ -2,7 +2,9 @@ param(
     [string]$PythonExe = 'C:\Mantra\venv\Scripts\python.exe',
     [string]$OutDir = 'C:\Mantra\outbox',
     [int]$Limit = 0,
-    [switch]$DryRun
+    [ValidateLength(1, 10)][string]$Codidtcot,
+    [switch]$DryRun,
+    [switch]$PublicarS3
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,11 +17,22 @@ $sender = Join-Path $PSScriptRoot 'exportar_contactos.py'
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
 $jsonFile = Join-Path $OutDir "cotizaciones_$stamp.local.json"
 
-& $exporter -OutDir $OutDir -OutputPath $jsonFile -Limit $Limit
+$exportArgs = @{ OutDir = $OutDir; OutputPath = $jsonFile; Limit = $Limit }
+if ($Codidtcot) { $exportArgs.Codidtcot = $Codidtcot }
+& $exporter @exportArgs
 if (-not (Test-Path -LiteralPath $jsonFile -PathType Leaf)) { throw "No se genero $jsonFile" }
 
 # ZKBioTime puede definir rutas de Python 3.7 ajenas al entorno virtual.
 Remove-Item -Path 'Env:PYTHONHOME', 'Env:PYTHONPATH' -ErrorAction SilentlyContinue
+if ($PublicarS3) {
+    $publisher = Join-Path $PSScriptRoot 'publicar_s3.py'
+    $arguments = @($publisher, '--config', $config, '--json-file', $jsonFile)
+    if ($DryRun) { $arguments += '--dry-run' }
+    $summaryLog = Join-Path 'C:\Mantra\logs' "publicar_s3_$stamp.txt"
+    & $PythonExe @arguments | Tee-Object -FilePath $summaryLog
+    if ($LASTEXITCODE -ne 0) { throw "Fallo la publicacion de $jsonFile" }
+    return
+}
 $arguments = @($sender, '--config', $config, '--json-file', $jsonFile)
 if (-not $DryRun) { $arguments += '--apply' }
 & $PythonExe @arguments

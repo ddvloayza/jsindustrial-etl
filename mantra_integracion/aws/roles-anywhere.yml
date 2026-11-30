@@ -1,0 +1,50 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Identidad temporal para el servidor que publica cotizaciones desde fuera de AWS.
+Parameters:
+  CaCertificatePem:
+    Type: String
+    Description: Certificado publico PEM de la CA emisora. No incluir ninguna llave privada.
+  PublisherCertificateCN:
+    Type: String
+    MinLength: 1
+    Description: CN del certificado de cliente dedicado al servidor publicador.
+Resources:
+  PublisherTrustAnchor:
+    Type: AWS::RolesAnywhere::TrustAnchor
+    Properties:
+      Name: !Sub '${AWS::StackName}-ca'
+      Enabled: true
+      Source:
+        SourceType: CERTIFICATE_BUNDLE
+        SourceData:
+          X509CertificateData: !Ref CaCertificatePem
+  PublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: rolesanywhere.amazonaws.com
+            Action: ['sts:AssumeRole', 'sts:SetSourceIdentity', 'sts:TagSession']
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt PublisherTrustAnchor.TrustAnchorArn
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:PrincipalTag/x509Subject/CN: !Ref PublisherCertificateCN
+  PublisherProfile:
+    Type: AWS::RolesAnywhere::Profile
+    Properties:
+      Name: !Sub '${AWS::StackName}-publisher'
+      DurationSeconds: 900
+      Enabled: true
+      RoleArns: [!GetAtt PublisherRole.Arn]
+Outputs:
+  PublisherRoleArn:
+    Value: !GetAtt PublisherRole.Arn
+  TrustAnchorArn:
+    Value: !GetAtt PublisherTrustAnchor.TrustAnchorArn
+  ProfileArn:
+    Value: !GetAtt PublisherProfile.ProfileArn

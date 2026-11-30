@@ -1,5 +1,7 @@
 # Runbook: exportación y envío en SRV-02
 
+Para publicar el JSON en AWS e instalar la Lambda de plantillas con EventBridge Scheduler, sigue el [runbook S3 y EventBridge Scheduler](runbook-s3.md).
+
 La tarea de Windows ejecuta el flujo completo cada día a las **05:00, hora local de SRV-02**. Genera `C:\Mantra\outbox\cotizaciones_*.local.json`, envía los contactos a Mantra y confirma solo las respuestas HTTP 200/201 en `dbo.JS_MantraExportaciones`. Los errores se reintentan en la siguiente ejecución. No se usa SQL Server Agent ni una carpeta compartida.
 
 ## 1. Base de datos
