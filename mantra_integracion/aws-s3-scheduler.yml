@@ -6,13 +6,13 @@ Parameters:
   PublisherRoleArn:
     Type: String
     Default: ''
-    AllowedPattern: '(^$|arn:[a-z0-9-]+:iam::[0-9]{12}:role/.+)'
-    Description: ARN del rol IAM reservado para el servidor que publica las cotizaciones.
+    AllowedPattern: '^(arn:[a-z0-9-]+:iam::[0-9]{12}:(role|user)/.+)?$'
+    Description: ARN del principal IAM publicador (usuario o rol).
   PublisherIPv4Cidr:
     Type: String
     Default: ''
     AllowedPattern: '(^$|(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/32)'
-    Description: IPv4 publica fija de salida del servidor publicador, en formato /32.
+    Description: IPv4 publica de salida en formato /32. Vacio habilita el acceso sin filtro de IP.
   MantraGroupId:
     Type: String
     Default: ''
@@ -23,6 +23,11 @@ Parameters:
   MantraTemplateId:
     Type: String
     Default: ''
+  MantraTemplateParamFields:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(none|(name|custom_([1-9]|1[0-9]|20))([|](name|custom_([1-9]|1[0-9]|20)))*)?$'
+    Description: Campos en orden separados por | para la plantilla con variables. none activa el endpoint con una lista vacia.
   SendMode:
     Type: String
     Default: DRY_RUN
@@ -44,9 +49,8 @@ Parameters:
 Conditions:
   RestrictedDeployment: !Not [!Equals [!Ref RuntimeRoleBoundaryArn, '']]
   NamedBucket: !Not [!Equals [!Ref RestrictedBucketName, '']]
-  PublisherConfigured: !And
-    - !Not [!Equals [!Ref PublisherRoleArn, '']]
-    - !Not [!Equals [!Ref PublisherIPv4Cidr, '']]
+  PublisherConfigured: !Not [!Equals [!Ref PublisherRoleArn, '']]
+  PublisherIpRestricted: !Not [!Equals [!Ref PublisherIPv4Cidr, '']]
 
 Rules:
   SendingRequiresMantraConfig:
@@ -60,9 +64,7 @@ Rules:
   LiveRequiresPublisher:
     RuleCondition: !Equals [!Ref SendMode, LIVE]
     Assertions:
-      - Assert: !And
-          - !Not [!Equals [!Ref PublisherRoleArn, '']]
-          - !Not [!Equals [!Ref PublisherIPv4Cidr, '']]
+      - Assert: !Not [!Equals [!Ref PublisherRoleArn, '']]
         AssertDescription: El modo LIVE requiere un publicador configurado.
   ScheduledDeliveryRequiresLiveMode:
     RuleCondition: !Equals [!Ref SchedulerState, ENABLED]
@@ -111,7 +113,7 @@ Resources:
                 aws:SecureTransport: 'false'
           - !If
             - PublisherConfigured
-            - Sid: DenyUploadWithoutPublisherRole
+            - Sid: DenyUploadWithoutPublisherPrincipal
               Effect: Deny
               Principal: '*'
               Action: s3:PutObject
@@ -125,7 +127,7 @@ Resources:
               Action: s3:PutObject
               Resource: !Sub '${ExportBucket.Arn}/*'
           - !If
-            - PublisherConfigured
+            - PublisherIpRestricted
             - Sid: DenyUploadOutsidePublisherIP
               Effect: Deny
               Principal: '*'
@@ -155,9 +157,22 @@ Resources:
       AttributeDefinitions:
         - AttributeName: pk
           AttributeType: S
+        - AttributeName: retry_queue
+          AttributeType: S
+        - AttributeName: retry_at
+          AttributeType: N
       KeySchema:
         - AttributeName: pk
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: PendingRetries
+          KeySchema:
+            - AttributeName: retry_queue
+              KeyType: HASH
+            - AttributeName: retry_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
 
   WorkerLogs:
     Type: AWS::Logs::LogGroup
@@ -195,6 +210,9 @@ Resources:
                 Action: dynamodb:GetItem
                 Resource: !GetAtt DeliveryState.Arn
               - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub '${DeliveryState.Arn}/index/PendingRetries'
+              - Effect: Allow
                 Action: ['dynamodb:PutItem', 'dynamodb:UpdateItem']
                 Resource: !GetAtt DeliveryState.Arn
                 Condition:
@@ -224,6 +242,7 @@ Resources:
           MANTRA_GROUP_ID: !Ref MantraGroupId
           MANTRA_API_KEY: !Ref MantraApiKey
           MANTRA_TEMPLATE_ID: !Ref MantraTemplateId
+          MANTRA_TEMPLATE_PARAM_FIELDS: !Ref MantraTemplateParamFields
           SEND_MODE: !Ref SendMode
 
   ScheduleGroup:

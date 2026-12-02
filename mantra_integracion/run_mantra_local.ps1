@@ -19,6 +19,9 @@ $jsonFile = Join-Path $OutDir "cotizaciones_$stamp.local.json"
 
 $exportArgs = @{ OutDir = $OutDir; OutputPath = $jsonFile; Limit = $Limit }
 if ($Codidtcot) { $exportArgs.Codidtcot = $Codidtcot }
+if ($PublicarS3) {
+    $exportArgs.FechaProceso = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(-5)).Date
+}
 & $exporter @exportArgs
 if (-not (Test-Path -LiteralPath $jsonFile -PathType Leaf)) { throw "No se genero $jsonFile" }
 
@@ -29,8 +32,15 @@ if ($PublicarS3) {
     $arguments = @($publisher, '--config', $config, '--json-file', $jsonFile)
     if ($DryRun) { $arguments += '--dry-run' }
     $summaryLog = Join-Path 'C:\Mantra\logs' "publicar_s3_$stamp.txt"
-    & $PythonExe @arguments | Tee-Object -FilePath $summaryLog
-    if ($LASTEXITCODE -ne 0) { throw "Fallo la publicacion de $jsonFile" }
+    $previousPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell 5.1 trata stderr de Python como registros de error.
+        $ErrorActionPreference = 'Continue'
+        & $PythonExe @arguments 2>&1 | Tee-Object -FilePath $summaryLog
+        $publisherExit = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = $previousPreference }
+    if ($publisherExit -ne 0) { throw "Fallo la publicacion de $jsonFile. Revisa $summaryLog" }
     return
 }
 $arguments = @($sender, '--config', $config, '--json-file', $jsonFile)

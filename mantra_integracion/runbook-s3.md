@@ -12,7 +12,7 @@ $Perfil = 'jsindustrial'
 aws sts get-caller-identity --profile $Perfil --region $Region
 ```
 
-Confirma el ID de cuenta con el cliente. El operador necesita permisos para CloudFormation, S3, Lambda, Scheduler, DynamoDB, CloudWatch Logs e IAM, y para administrar el parámetro SSM y las autorizaciones. La identidad publicadora del servidor es distinta a la del operador.
+Confirma el ID de cuenta con el cliente. El operador necesita permisos para CloudFormation, S3, Lambda, Scheduler, DynamoDB, CloudWatch Logs e IAM, y para administrar el parámetro SSM y las bajas. La identidad publicadora del servidor es distinta a la del operador.
 
 ## 2. Identidad temporal del servidor publicador
 
@@ -53,21 +53,9 @@ Se crean el bucket privado, la Lambda, la tabla, el grupo de logs y el Scheduler
 
 Guarda el `groupId`, la `apiKey` y el `templateId` en las variables de entorno de la Lambda administradas por CloudFormation. El [runbook de prueba con JSON](runbook-prueba-json.md) muestra cómo ingresarlos desde tu Mac. El despliegue de prueba con S3 reutiliza esos valores al pasar a `LIVE`.
 
-## 4. Registrar autorizaciones y probar la subida
+## 4. Configurar el publicador y probar la subida
 
-Prepara un CSV privado con las autorizaciones verificadas. `referencia` es el identificador de la evidencia en el sistema del cliente. Usa `BAJA` para revocar una autorización. Reemplaza los datos de ejemplo solo con datos autorizados para la prueba.
-
-```csv
-telefono,estado,referencia
-900000001,ALTA,REFERENCIA_DE_PRUEBA
-```
-
-```powershell
-$Tabla = 'NOMBRE_DEVUELTO_EN_StateTable'
-python -m pip install 'boto3>=1.36,<2'
-python .\aws\registrar_consentimientos.py --csv .\consentimientos.csv --cuenta $Cuenta --perfil $Perfil --region $Region --tabla $Tabla
-# Repite el comando con --aplicar para escribir los registros en la tabla.
-```
+Para actualizar únicamente SRV-02, sigue el [runbook de publicación del servidor](runbook-srv02-s3.md). Incluye el chequeo del SP existente, los archivos que debes copiar y la prueba de subida con el Scheduler de AWS desactivado.
 
 En SRV-02, instala el helper de Roles Anywhere compatible con Windows y configura el archivo `C:\Mantra\secrets\aws-config` para uso de la cuenta que ejecuta la tarea. Guarda el certificado de cliente y su llave en rutas protegidas y sustituye los ARN del paso 2.
 
@@ -99,7 +87,7 @@ Remove-Item -Path 'Env:PYTHONHOME','Env:PYTHONPATH' -ErrorAction SilentlyContinu
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\mantra_integracion\run_mantra_local.ps1 -PublicarS3 -Codidtcot 'COD_PRUEBA' -Limit 1 -DryRun
 ```
 
-Repite sin `-DryRun` para subir el lote con el Scheduler desactivado. Apunta la clave `cotizaciones/<hash>.json` que devuelve el script. La persona que hará la prueba debe estar incluida en ese objeto y autorizada en DynamoDB. Puedes comprobar la identidad del servidor mediante `aws sts get-caller-identity` con `AWS_CONFIG_FILE` apuntando al archivo anterior y el perfil `mantra-s3`.
+Repite sin `-DryRun` para subir el lote con el Scheduler desactivado. Apunta la clave `cotizaciones/<hash>.json` que devuelve el script. Verifica que el objeto incluya el contacto de prueba. Puedes comprobar la identidad del servidor mediante `aws sts get-caller-identity` con `AWS_CONFIG_FILE` apuntando al archivo anterior y el perfil `mantra-s3`.
 
 ## 5. Probar la Lambda y activar el horario
 
@@ -117,7 +105,7 @@ Despliega con `-Modo LIVE` y sin `-ActivarHorario`. Ejecuta el mismo evento una 
 .\aws\instalar.ps1 @Instalacion -Modo LIVE -ActivarHorario
 ```
 
-En SRV-02, desde la raíz del repositorio, registra la tarea a las 05:00. Este comando cambia la acción que antes enviaba contactos directamente a Mantra.
+En SRV-02, desde la raíz del repositorio, registra la tarea a las 05:00 de Lima. Este comando cambia la acción que antes enviaba contactos directamente a Mantra. La tarea usa el desplazamiento UTC-05:00 especificado en el disparador de Windows. [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/taskschd/trigger-startboundary)
 
 ```powershell
 Get-TimeZone
@@ -126,8 +114,47 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\mantra_integracion\reg
 
 ## 6. Operación
 
-- DynamoDB registra autorizaciones (`consent#`), progreso por archivo (`file#`) y envíos por grupo, plantilla y cotización (`send#`). Carga autorizaciones y bajas antes de activar el Scheduler. Los registros omitidos por falta de autorización no se recorren de nuevo en el mismo archivo cuando su cursor ya avanzó.
-- `RESERVED` indica que una solicitud puede haber salido antes de que se registrara el resultado. `REVIEW` indica que Mantra no devolvió una aceptación verificable. Ambos estados bloquean el reenvío automático. Verifica el historial de Mantra antes de realizar cualquier reintento manual.
-- Un HTTP 403, 406 o 429 pausa los envíos. Revisa credenciales, cuota o límite de velocidad con Mantra. Cuando el proveedor confirme que puedes continuar, elimina solo el registro de control `send#control` en DynamoDB. Los registros individuales quedan sujetos a su estado de revisión.
+- DynamoDB registra bajas (`consent#` con `allowed=false`), progreso por archivo (`file#`) y envíos por grupo, plantilla y cotización (`send#`). La Lambda omite las bajas y las cuenta en `sin_consentimiento`. El cursor de cada archivo indica desde dónde continúa el procesamiento.
+- `ACCEPTED` evita duplicar una solicitud aceptada. `FAILED` guarda los rechazos por contacto (por ejemplo, HTTP 400) y los reintentos agotados. El lote sigue con el próximo contacto. Para el diagnóstico, usa `stage`, `http_status` e `intento` del registro o del log.
+- `RETRY` espera 15 minutos para el primer reintento y 30 minutos para el segundo. Se aplica cuando falla temporalmente la creación del contacto o Mantra rechaza por límite de velocidad (HTTP 429). El Scheduler procesa primero los nuevos y reserva hasta 10 de sus 70 cupos para reintentos vencidos. Conserva en S3 los archivos que contienen los contactos pendientes.
+- `RESERVED` indica que una solicitud puede haber salido antes de guardar el resultado. `REVIEW` indica que la respuesta de envío fue ambigua. Verifica el historial de Mantra antes de volver a solicitar la plantilla en esos casos.
+- HTTP 403 y 406 pausan el worker. Cuando se resuelva el problema, revisa el registro `send#control` y retira la pausa. HTTP 429 deja una pausa temporal de 15 minutos.
 - CloudWatch conserva 30 días de resultados. El publicador escribe sus resultados en `C:\Mantra\logs`. Conserva la tabla de estado mientras puedan volver a publicarse las mismas cotizaciones. Acuerda con el cliente cuánto tiempo conservar los JSON y limita el acceso a `outbox`.
 - Para pausar la ejecución automática, vuelve a desplegar con `-Modo DRY_RUN` y sin `-ActivarHorario`. Esto desactiva la agenda y deja el modo de prueba para invocaciones manuales futuras.
+
+### Actualizar un stack instalado y recuperar un envío fallido
+
+En una instalación restringida existente, ejecuta primero este comando desde CloudShell con el rol administrador de la cuenta. Crea una versión del límite IAM existente con permiso de lectura acotado al nuevo índice:
+
+```bash
+MANTRA_AWS_REGION=us-east-2 bash aws/preparar-permisos-despliegue.sh 919927636893 --actualizar-reintentos
+```
+
+Despliega el stack con el instalador y la etapa correspondiente. Para pasar a producción, comprueba que el índice se encuentre en estado `ACTIVE`:
+
+```bash
+aws dynamodb describe-table --table-name jsindustrial-mantra-estado --region us-east-2 \
+  --query 'Table.GlobalSecondaryIndexes[?IndexName==`PendingRetries`].IndexStatus' --output text
+```
+
+Después de corregir la causa de un `FAILED`, en modo `LIVE` invoca el worker desde **Lambda → Test** con el identificador que aparece en el log. Esta invocación recupera solo el contacto original del archivo S3 y conserva el control de bajas y duplicados.
+
+```json
+{"retry_job":"ID_DE_64_CARACTERES_DEL_LOG"}
+```
+
+### Registrar bajas
+
+Prepara un CSV privado con los teléfonos de quienes solicitaron dejar de recibir mensajes. En `referencia`, indica el identificador de la solicitud en el sistema del cliente.
+
+```csv
+telefono,estado,referencia
+900000001,BAJA,REFERENCIA_DE_SOLICITUD
+```
+
+```powershell
+$Tabla = 'NOMBRE_DEVUELTO_EN_StateTable'
+python -m pip install 'boto3>=1.36,<2'
+python .\aws\registrar_consentimientos.py --csv .\bajas.csv --cuenta $Cuenta --perfil $Perfil --region $Region --tabla $Tabla
+# Repite el comando con --aplicar para escribir los registros en la tabla.
+```

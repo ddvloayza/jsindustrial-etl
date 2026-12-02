@@ -28,22 +28,31 @@ ls aws
 
 Si el cliente ya tiene un rol IAM dedicado con credenciales temporales para el servidor, pide su ARN. Si se va a usar IAM Roles Anywhere, sube a CloudShell solo el certificado **público PEM** de la CA, con el nombre `ca-publica.pem`. La llave privada y el certificado de cliente se instalan en el servidor publicador.
 
-```bash
-read -r -p 'CN del certificado del servidor: ' CERT_CN
-aws cloudformation deploy \
-  --template-file aws/roles-anywhere.yml \
-  --stack-name jsindustrial-mantra-identidad \
-  --region "$MANTRA_AWS_REGION" \
-  --capabilities CAPABILITY_IAM \
-  --parameter-overrides "CaCertificatePem=$(cat ~/ca-publica.pem)" "PublisherCertificateCN=$CERT_CN"
+Si el cliente aprobó usar una CA privada dedicada y todavía no tiene certificados, en el Mac ejecuta `bash aws/crear-certificados-srv02.sh` desde `mantra_integracion`. El script usa OpenSSL y guarda el material en `~/mantra-srv02-pki`. Cifra la llave de la CA con la frase de paso que ingreses. El certificado del servidor dura 90 días. Guarda la CA privada en un lugar protegido para poder renovarlo. Transfiere `publicador.crt` y `publicador.key` a `C:\Mantra\secrets` por un canal privado autorizado y da acceso a la cuenta que ejecuta la tarea.
 
-aws cloudformation describe-stacks \
-  --stack-name jsindustrial-mantra-identidad \
-  --region "$MANTRA_AWS_REGION" \
-  --query 'Stacks[0].Outputs[*].[OutputKey,OutputValue]' --output table
+Si estás ejecutando desde el directorio inicial `~` de CloudShell, carga también `aws/roles-anywhere.yml` desde tu Mac. CloudShell lo guarda como `~/roles-anywhere.yml`. Usa las siguientes rutas para comprobar ambos archivos antes de intentar el despliegue.
+
+```bash
+(
+  set -e
+  for archivo in "$HOME/roles-anywhere.yml" "$HOME/ca-publica.pem"; do
+    test -s "$archivo" || { printf 'Falta %s\n' "$archivo" >&2; exit 1; }
+  done
+  test "$(aws sts get-caller-identity --query Account --output text)" = 919927636893
+  aws cloudformation deploy \
+    --template-file "$HOME/roles-anywhere.yml" \
+    --stack-name jsindustrial-mantra-identidad \
+    --region us-east-2 \
+    --capabilities CAPABILITY_IAM \
+    --parameter-overrides "CaCertificatePem=$(cat "$HOME/ca-publica.pem")" 'PublisherCertificateCN=srv-02-mantra'
+  aws cloudformation describe-stacks \
+    --stack-name jsindustrial-mantra-identidad \
+    --region us-east-2 \
+    --query 'Stacks[0].Outputs[*].[OutputKey,OutputValue]' --output table
+)
 ```
 
-Guarda los tres ARN que aparecen en las salidas. El publicador necesita los tres para el perfil de Roles Anywhere.
+Si usas un certificado de cliente ya emitido, cambia `srv-02-mantra` por su CN exacto. Guarda los tres ARN que aparecen en las salidas. El publicador los necesita para el perfil de Roles Anywhere.
 
 ## 4. Instalar en modo de prueba
 
@@ -88,23 +97,9 @@ El despliegue anterior ya crea la función **y sube `worker.py`**. En **Lambda �
 
 Para cambios permanentes, edita también `aws/worker/worker.py` en el paquete fuente. Un despliegue posterior de código puede reemplazar lo que pegaste en la consola.
 
-## 6. Cargar un caso autorizado y probar
+## 6. Subir un lote de prueba e invocar la Lambda
 
-Sigue los pasos 4 y 5 de [runbook-s3.md](runbook-s3.md) para instalar el publicador en Windows y registrar la autorización del contacto de prueba. En CloudShell puedes autorizar un solo contacto con el siguiente bloque, sustituyendo la tabla, el móvil y la referencia comprobada de su autorización:
-
-```bash
-read -r -p 'Nombre de StateTable: ' TABLA
-read -r -p 'Móvil peruano autorizado, 9 dígitos: ' TELEFONO
-read -r -p 'Referencia de la autorización: ' EVIDENCIA
-ITEM=$(python3 - "$TELEFONO" "$EVIDENCIA" <<'PY'
-import json, re, sys
-phone, evidence = sys.argv[1:]
-if not re.fullmatch(r"9[0-9]{8}", phone) or not evidence.strip():
-    sys.exit("Indica un móvil válido y su referencia de autorización.")
-print(json.dumps({"pk":{"S":"consent#51"+phone},"allowed":{"BOOL":True},"reference":{"S":evidence}}))
-PY
-) && aws dynamodb put-item --table-name "$TABLA" --region "$MANTRA_AWS_REGION" --item "$ITEM"
-```
+Sigue el paso 4 del [runbook de S3](runbook-s3.md) para instalar el publicador en Windows y subir una cotización de prueba.
 
 Después de subir el caso de prueba desde SRV-02, en la consola de Lambda abre **Test → Create new event**, déjalo privado y pega este JSON. Reemplaza la clave por el nombre exacto del objeto de prueba en S3.
 
@@ -131,7 +126,7 @@ bash aws/instalar-cloudshell.sh "$CUENTA" "$ROL_PUBLICADOR" "$IP_PUBLICADOR" pil
 
 ## 7. Activar la producción
 
-Cuando el piloto muestre `enviados: 1` y Mantra confirme la aceptación de la solicitud, carga las autorizaciones verificadas de producción. Habilita el Scheduler para revisar hasta 70 registros cada 15 minutos. La Lambda solicita la plantilla individualmente para cada contacto autorizado y guarda el avance en DynamoDB:
+Cuando el piloto muestre `enviados: 1` y Mantra confirme la aceptación de la solicitud, habilita el Scheduler para revisar hasta 70 registros cada 15 minutos. La Lambda solicita la plantilla individualmente, omite las bajas registradas y guarda el avance en DynamoDB.
 
 ```bash
 bash aws/instalar-cloudshell.sh "$CUENTA" "$ROL_PUBLICADOR" "$IP_PUBLICADOR" produccion

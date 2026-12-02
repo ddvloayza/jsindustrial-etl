@@ -2,16 +2,16 @@
 set -euo pipefail
 
 if [[ $# -eq 2 && ( $2 == base || $2 == prueba-json ) ]]; then
-  rol=''
+  publicador=''
   ip=''
   etapa=$2
 elif (( $# >= 3 && $# <= 4 )); then
-  rol=$2
+  publicador=$2
   ip=$3
   etapa=${4:-prueba}
 else
   echo 'Uso para preparar AWS sin SRV-02: bash aws/instalar-cloudshell.sh ID_CUENTA base|prueba-json' >&2
-  echo 'Uso: bash aws/instalar-cloudshell.sh ID_CUENTA ARN_ROL IP_PUBLICA/32 [prueba|piloto|produccion]' >&2
+  echo 'Uso: bash aws/instalar-cloudshell.sh ID_CUENTA ARN_PUBLICADOR IP_PUBLICA/32|--sin-ip [prueba|piloto|produccion]' >&2
   exit 2
 fi
 
@@ -29,11 +29,14 @@ if [[ ! $stack =~ ^[A-Za-z][A-Za-z0-9-]{0,47}$ ]]; then
   exit 2
 fi
 if [[ $etapa != base && $etapa != prueba-json ]]; then
-  if [[ $rol != "arn:aws:iam::$cuenta:role/"* ]]; then
-    echo 'Indica el ARN de un rol publicador de esa misma cuenta.' >&2
+  if [[ ! $publicador =~ ^arn:aws:iam::${cuenta}:(role|user)/.+$ ]]; then
+    echo 'Indica el ARN de un usuario o rol publicador de esa misma cuenta.' >&2
     exit 2
   fi
-  python3 - "$ip" <<'PY'
+  if [[ $ip == --sin-ip ]]; then
+    ip=''
+  else
+    python3 - "$ip" <<'PY'
 import ipaddress
 import sys
 try:
@@ -42,6 +45,7 @@ try:
 except (ValueError, AssertionError):
     sys.exit("Usa la IPv4 pública real del servidor publicador en formato /32.")
 PY
+  fi
 fi
 
 case "$etapa" in
@@ -52,8 +56,22 @@ case "$etapa" in
   *) echo 'Etapa no reconocida.' >&2; exit 2 ;;
 esac
 
-pedir_mantra=${MANTRA_CONFIGURAR:-0}
-if [[ $etapa == prueba-json ]]; then pedir_mantra=1; fi
+configurar_por_defecto=0
+plantilla_nueva=${MANTRA_TEMPLATE_ID_NUEVO:-}
+campos_plantilla=${MANTRA_TEMPLATE_PARAM_FIELDS_NUEVO:-}
+formato_campos='^(none|(name|custom_([1-9]|1[0-9]|20))([|](name|custom_([1-9]|1[0-9]|20)))*)$'
+if [[ -n $campos_plantilla && ! $campos_plantilla =~ $formato_campos ]]; then
+  echo 'MANTRA_TEMPLATE_PARAM_FIELDS_NUEVO admite name y custom_1 a custom_20 separados por |. Usa none si no hay variables.' >&2
+  exit 2
+fi
+if [[ $etapa == prueba-json && -z $plantilla_nueva ]]; then configurar_por_defecto=1; fi
+pedir_mantra=${MANTRA_CONFIGURAR:-$configurar_por_defecto}
+if [[ -n $plantilla_nueva ]] && {
+  [[ ! $plantilla_nueva =~ ^[a-zA-Z0-9_-]+$ ]] || [[ $pedir_mantra == 1 ]]
+}; then
+  echo 'Indica un ID de plantilla válido en MANTRA_TEMPLATE_ID_NUEVO y úsalo sin MANTRA_CONFIGURAR=1.' >&2
+  exit 2
+fi
 if [[ $pedir_mantra == 1 && ( ${MANTRA_DEPLOY_RESTRINGIDO:-0} != 1 || ! -t 0 ) ]]; then
   echo 'Para ingresar las credenciales usa una terminal interactiva con MANTRA_DEPLOY_RESTRINGIDO=1.' >&2
   exit 2
@@ -66,8 +84,14 @@ if [[ $actual != "$cuenta" ]]; then
 fi
 
 params=("SendMode=$modo" "SchedulerState=$horario")
+if [[ -n $plantilla_nueva ]]; then
+  params+=("MantraTemplateId=$plantilla_nueva")
+fi
+if [[ -n $campos_plantilla ]]; then
+  params+=("MantraTemplateParamFields=$campos_plantilla")
+fi
 if [[ $etapa != prueba-json ]]; then
-  params+=("PublisherRoleArn=$rol" "PublisherIPv4Cidr=$ip")
+  params+=("PublisherRoleArn=$publicador" "PublisherIPv4Cidr=$ip")
 fi
 if [[ ${MANTRA_DEPLOY_RESTRINGIDO:-0} == 1 ]]; then
   if [[ ( $region != us-east-1 && $region != us-east-2 ) || $stack != jsindustrial-mantra ]]; then
@@ -124,7 +148,9 @@ PY
 else
   sam_params=()
   for param in "${params[@]}"; do
-    sam_params+=("ParameterKey=${param%%=*},ParameterValue=${param#*=}")
+    value=${param#*=}
+    if [[ -z $value ]]; then value="''"; fi
+    sam_params+=("ParameterKey=${param%%=*},ParameterValue=$value")
   done
   sam deploy --template-file "$template" --stack-name "$stack" --region "$region" \
     --resolve-s3 --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \

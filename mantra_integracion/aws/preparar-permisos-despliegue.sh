@@ -8,6 +8,11 @@ region=${MANTRA_AWS_REGION:-us-east-2}
 [[ $cuenta =~ ^[0-9]{12}$ ]] || { echo 'ID de cuenta inválido.' >&2; exit 2; }
 actual=$(aws sts get-caller-identity --query Account --output text)
 [[ $actual == "$cuenta" ]] || { echo "La sesión está en la cuenta $actual." >&2; exit 1; }
+modo=${2:-}
+[[ $# -le 2 && ( -z $modo || $modo == --actualizar-reintentos ) ]] || {
+  echo 'Uso: bash aws/preparar-permisos-despliegue.sh ID_CUENTA [--actualizar-reintentos]' >&2
+  exit 2
+}
 # Comprueba acceso regional antes de crear permisos.
 aws cloudformation list-stacks --region "$region" --max-items 1 >/dev/null
 
@@ -49,6 +54,7 @@ save("JSIndustrialMantraRuntimeBoundary", [
     allow("s3:ListBucket", bucket),
     allow("s3:GetObject", f"{bucket}/cotizaciones/*"),
     allow(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], table),
+    allow("dynamodb:Query", f"{table}/index/PendingRetries"),
     allow(["logs:CreateLogStream", "logs:PutLogEvents"], f"{log}:log-stream:*"),
     allow("lambda:InvokeFunction", function),
 ])
@@ -85,6 +91,32 @@ save("JSIndustrialMantraDeployPolicy", [
     allow(["iam:GetPolicy", "iam:GetPolicyVersion"], boundary),
 ])
 PY
+
+if [[ $modo == --actualizar-reintentos ]]; then
+  arn="arn:aws:iam::${cuenta}:policy/JSIndustrialMantraRuntimeBoundary"
+  version=$(aws iam get-policy --policy-arn "$arn" --query Policy.DefaultVersionId --output text)
+  aws iam get-policy-version --policy-arn "$arn" --version-id "$version" \
+    --query PolicyVersion.Document --output json > "$work/existente.json"
+  python3 - "$work" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+previous = json.loads((work / "existente.json").read_text())
+target = json.loads((work / "JSIndustrialMantraRuntimeBoundary.json").read_text())
+permission = next(item for item in target["Statement"] if item["Action"] == "dynamodb:Query")
+if permission not in previous["Statement"]:
+    previous["Statement"].append(permission)
+    (work / "actualizada.json").write_text(json.dumps(previous, separators=(",", ":")))
+PY
+  if [[ -f "$work/actualizada.json" ]]; then
+    aws iam create-policy-version --policy-arn "$arn" --policy-document "file://$work/actualizada.json" \
+      --set-as-default --query PolicyVersion.VersionId --output text
+  fi
+  echo 'Permiso de lectura del índice de reintentos configurado.'
+  exit 0
+fi
 
 codigo="jsindustrial-mantra-${cuenta}-codigo-${region}"
 if ! aws s3api head-bucket --bucket "$codigo" --expected-bucket-owner "$cuenta" --region "$region" >/dev/null 2>&1; then

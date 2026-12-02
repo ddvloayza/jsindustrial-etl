@@ -5,7 +5,8 @@ param(
     [string]$OutDir = 'C:\Mantra\outbox',
     [string]$OutputPath = '',
     [int]$Limit = 0,
-    [ValidateLength(1, 10)][string]$Codidtcot
+    [ValidateLength(1, 10)][string]$Codidtcot,
+    [datetime]$FechaProceso = (Get-Date).Date
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,7 +42,7 @@ $builder['Data Source'] = $Server
 $builder['Initial Catalog'] = $Database
 $builder['Integrated Security'] = $false
 $builder['Application Name'] = 'JSIndustrial Mantra JSON Export'
-$fechaProceso = (Get-Date).Date
+$FechaProceso = $FechaProceso.Date
 $connection = [System.Data.SqlClient.SqlConnection]::new($builder.ToString(), $sqlCredential)
 $command = $connection.CreateCommand()
 $command.CommandType = [System.Data.CommandType]::StoredProcedure

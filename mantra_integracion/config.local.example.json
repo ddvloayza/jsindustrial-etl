@@ -15,5 +15,13 @@
     "custom_5": "vendedor",
     "custom_7": "referencia",
     "custom_13": "genero_orden_venta"
+  },
+  "s3": {
+    "bucket": "NOMBRE_DEVUELTO_EN_Bucket",
+    "prefix": "cotizaciones",
+    "account_id": "123456789012",
+    "region": "us-east-2",
+    "profile": "mantra-s3",
+    "config_file": "C:\\Mantra\\secrets\\aws-config"
   }
 }

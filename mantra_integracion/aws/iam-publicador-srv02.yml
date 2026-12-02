@@ -1,0 +1,64 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Identidad IAM dedicada al servidor SRV-02 para publicar cotizaciones.
+
+Parameters:
+  PublisherIPv4Cidr:
+    Type: String
+    AllowedPattern: '^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/32$'
+    Description: IPv4 publica fija de salida de SRV-02, en formato /32.
+
+Resources:
+  PublisherUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: jsindustrial-srv02-origen
+
+  PublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: jsindustrial-srv02-publicador
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt PublisherUser.Arn
+            Action: sts:AssumeRole
+            Condition:
+              IpAddress:
+                aws:SourceIp: !Ref PublisherIPv4Cidr
+      Policies:
+        - PolicyName: PublicarCotizaciones
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::jsindustrial-mantra-${AWS::AccountId}-datos-${AWS::Region}/cotizaciones/*'
+                Condition:
+                  IpAddress:
+                    aws:SourceIp: !Ref PublisherIPv4Cidr
+                  Bool:
+                    aws:SecureTransport: 'true'
+
+  PublisherUserPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: AsumirRolPublicador
+      Users: [!Ref PublisherUser]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Resource: !GetAtt PublisherRole.Arn
+            Condition:
+              IpAddress:
+                aws:SourceIp: !Ref PublisherIPv4Cidr
+
+Outputs:
+  PublisherUserName:
+    Value: !Ref PublisherUser
+  PublisherRoleArn:
+    Value: !GetAtt PublisherRole.Arn
